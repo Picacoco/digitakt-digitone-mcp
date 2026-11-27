@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import re
 import shutil
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,11 @@ INSTALL_HINT = "Install Elektroid (https://github.com/dagargo/elektroid), which 
 
 Runner = Callable[[list[str], float], Awaitable[str]]
 """Runs `elektroid-cli <args>` with a timeout in seconds and returns its stdout."""
+
+# elektroid-cli splits "<device><sep><path>" on GLib's G_SEARCHPATH_SEPARATOR, which is
+# ";" on Windows. There "1:/F" parses as an empty path, i.e. the root, and an empty-path
+# data:ls froze a Digitone (OS 1.43) until it was power-cycled.
+DEVICE_SEPARATOR = ";" if sys.platform == "win32" else ":"
 
 
 class ElektroidError(ToolError):
@@ -129,9 +135,10 @@ async def run_cli(args: list[str], timeout: float) -> str:
 class Elektroid:
     """One device's storage, found by the same port name the MIDI connection uses."""
 
-    def __init__(self, port_name: str, runner: Runner = run_cli) -> None:
+    def __init__(self, port_name: str, runner: Runner = run_cli, separator: str = DEVICE_SEPARATOR) -> None:
         self.port_name = port_name
         self._run = runner
+        self._separator = separator
         self._number: int | None = None
         # One SysEx transfer at a time; interleaved requests confuse the device.
         self._lock = asyncio.Lock()
@@ -147,14 +154,17 @@ class Elektroid:
             matches = [n for n, name in devices.items() if self.port_name in name]
             if not matches:
                 raise ElektroidError(f"elektroid-cli can't see an {self.port_name}. Is it on USB?")
-            self._number = matches[0]
+            # With RtMidi (Windows, macOS) `ld` lists every input :: output pairing, so
+            # "USB MIDI Interface :: Elektron Digitone 6" also matches. Prefer the device's own pair.
+            own = [n for n in matches if all(self.port_name in side for side in devices[n].split(" :: "))]
+            self._number = (own or matches)[0]
         return self._number
 
     async def _at(self, path: str) -> str:
-        return f"{await self.device()}:{path}"
+        return f"{await self.device()}{self._separator}{path}"
 
     async def usage(self) -> str:
-        return (await self._cli("df", f"{await self.device()}:/")).strip()
+        return (await self._cli("df", await self._at("/"))).strip()
 
     async def list_drive(self, path: str) -> list[DriveEntry]:
         return parse_drive(await self._cli("elektron:sample:ls", await self._at(path)))

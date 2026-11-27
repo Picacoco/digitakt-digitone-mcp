@@ -67,7 +67,7 @@ class FakeCli:
 @pytest.fixture
 def cli(digitakt) -> FakeCli:
     fake = FakeCli()
-    digitakt.device.elektroid = Elektroid("Elektron Digitakt", runner=fake)
+    digitakt.device.elektroid = Elektroid("Elektron Digitakt", runner=fake, separator=":")
     return fake
 
 
@@ -186,6 +186,34 @@ class TestUpload:
 
         uploads = [c for c in cli.calls if c[0] == "elektron:sample:ul"]
         assert [(Path(c[1]).name, c[2]) for c in uploads] == [("drum loop 2bar 89bpm.wav", "1:/cipher/Demo")]
+
+
+# `ld` with RtMidi (Windows): every input :: output pairing, real names shortened.
+LD_RTMIDI = """0: id: SYSTEM_ID; name: PC
+6: id: USB MIDI Interface 1 :: Elektron Digitone 6; name: USB MIDI Interface 1 :: Elektron Digitone 6
+13: id: Elektron Digitone 5 :: USB MIDI Interface 2; name: Elektron Digitone 5 :: USB MIDI Interface 2
+41: id: Elektron Digitone 5 :: Elektron Digitone 6; name: Elektron Digitone 5 :: Elektron Digitone 6
+"""
+
+
+class TestDeviceAddressing:
+    async def test_picks_the_pair_whose_input_and_output_are_both_the_device(self):
+        async def runner(args, timeout):
+            return LD_RTMIDI
+
+        assert await Elektroid("Elektron Digitone", runner=runner).device() == 41
+
+    async def test_windows_separates_device_and_path_with_a_semicolon(self):
+        """elektroid-cli on Windows reads "41:/F" as the root, and an empty-path data:ls froze a Digitone."""
+        calls = []
+
+        async def runner(args, timeout):
+            calls.append(args)
+            return LD_RTMIDI if args[0] == "ld" else ""
+
+        await Elektroid("Elektron Digitone", runner=runner, separator=";").sounds("F")
+
+        assert calls[-1] == ["elektron:data:ls", "41;/soundbanks/F"]
 
 
 class TestMissingElektroid:
